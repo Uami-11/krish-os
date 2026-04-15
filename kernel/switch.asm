@@ -6,8 +6,8 @@
 [BITS 32]
 section .text
 
-global _switch_context
-_switch_context:
+global switch_context
+switch_context:
     ; Input: 
     ;   [esp+4] = old context pointer (struct cpu_context*)
     ;   [esp+8] = new context pointer (struct cpu_context*)

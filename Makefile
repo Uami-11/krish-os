@@ -1,13 +1,11 @@
 # MyOS Makefile
 # Builds a two-stage bootloader and kernel for x86 32-bit
 
-SHELL := C:/msys64/ucrt64/bin/sh.exe
-
 # Toolchain
-CC = i686-w64-mingw32-gcc.exe
-LD = ld.exe
-NASM = /c/msys64/ucrt64/bin/nasm.exe
-OBJCOPY = objcopy.exe
+CC = gcc
+LD = ld
+NASM = nasm
+OBJCOPY = objcopy
 
 # Directories
 BOOT_DIR = boot
@@ -18,9 +16,14 @@ BUILD_DIR = build
 OS_IMAGE = myos.img
 
 # Compiler flags
-CFLAGS = -ffreestanding -fno-stack-protector -nostdlib -nodefaultlibs \
-         -O2 -Wall -Wextra -I$(KERNEL_DIR)
-LDFLAGS = -T linker.ld -nostdlib
+# Added -fno-pie and -fno-pic to prevent relocation errors
+# Added -m32 here to ensure all C files compile for x86
+CFLAGS = -m32 -ffreestanding -fno-stack-protector -fno-pie -fno-pic \
+         -nostdlib -nodefaultlibs -O2 -Wall -Wextra -I$(KERNEL_DIR)
+
+# Linker flags
+# Added -no-pie to ensure the final binary is static
+LDFLAGS = -m elf_i386 -T linker.ld -nostdlib -no-pie
 
 # NASM flags
 NASM_FLAGS = -f bin
@@ -47,13 +50,13 @@ ALL_KERNEL_OBJS = $(KERNEL_OBJS) $(KERNEL_ASM_OBJS)
 all: $(BUILD_DIR) $(OS_IMAGE)
 
 $(BUILD_DIR):
-	mkdir -p "$(BUILD_DIR)"
+	mkdir -p $(BUILD_DIR)
 
 # =============================================================================
 # Stage 1 Bootloader (MBR)
 # =============================================================================
 $(BUILD_DIR)/stage1.bin: $(STAGE1_SRC)
-	$(NASM) $(NASM_FLAGS) $< -o $@
+	$(NASM) -f bin $< -o $@
 
 # =============================================================================
 # Stage 2 Bootloader
@@ -62,52 +65,49 @@ $(BUILD_DIR)/stage2_entry.bin: $(STAGE2_ENTRY_SRC)
 	$(NASM) -f bin $< -o $@
 
 $(BUILD_DIR)/stage2.o: $(STAGE2_SRC)
-	$(CC) $(CFLAGS) -c $< -o $@ -fno-pic -fno-pie
+	$(CC) $(CFLAGS) -c $< -o $@
 
 STAGE2_LD = stage2.ld
 
 $(BUILD_DIR)/stage2.elf: $(BUILD_DIR)/stage2.o $(STAGE2_LD)
-	$(LD) -m i386pe -T $(STAGE2_LD) -o $@ $<
+	$(LD) -m elf_i386 -T $(STAGE2_LD) -o $@ $<
 
 $(BUILD_DIR)/stage2_c.bin: $(BUILD_DIR)/stage2.elf
 	$(OBJCOPY) -O binary $< $@
 
 $(BUILD_DIR)/stage2.bin: $(BUILD_DIR)/stage2_entry.bin $(BUILD_DIR)/stage2_c.bin
-	cmd.exe /c copy /b $(BUILD_DIR)\stage2_entry.bin+$(BUILD_DIR)\stage2_c.bin $(BUILD_DIR)\stage2.bin > nul
+	cat $^ > $@
 
 # =============================================================================
 # Kernel
 # =============================================================================
+
+# Compile C files
 $(BUILD_DIR)/%.o: $(KERNEL_DIR)/%.c
-	$(CC) $(CFLAGS) -m32 -c $< -o $@
+	$(CC) $(CFLAGS) -c $< -o $@
 
+# Compile ASM files (ISR/Switch)
 $(BUILD_DIR)/%.o: $(KERNEL_DIR)/%.asm
-	$(NASM) -f win32 $< -o $@
+	$(NASM) -f elf32 $< -o $@
 
+# Link Kernel
+# Changed _kernel_main to kernel_main to match standard ELF symbols
 $(BUILD_DIR)/kernel.bin: $(ALL_KERNEL_OBJS)
-	$(CC) -fno-use-linker-plugin $(LDFLAGS) $^ -o $(BUILD_DIR)/kernel.exe -Wl,--image-base,0x100000 -Wl,-e,_kernel_main
+	$(LD) $(LDFLAGS) $^ -o $(BUILD_DIR)/kernel.exe -e kernel_main
 	$(OBJCOPY) -O binary $(BUILD_DIR)/kernel.exe $@
 
 # =============================================================================
 # Create disk image
 # =============================================================================
 $(OS_IMAGE): $(BUILD_DIR)/stage1.bin $(BUILD_DIR)/stage2.bin $(BUILD_DIR)/kernel.bin
-	# Create a 10MB disk image
 	dd if=/dev/zero of=$(OS_IMAGE) bs=1M count=10 2>/dev/null
-	
-	# Write stage 1 (MBR) at sector 0
 	dd if=$(BUILD_DIR)/stage1.bin of=$(OS_IMAGE) conv=notrunc bs=512 seek=0 2>/dev/null
-	
-	# Write stage 2 at sector 1 (LBA 1)
 	dd if=$(BUILD_DIR)/stage2.bin of=$(OS_IMAGE) conv=notrunc bs=512 seek=1 2>/dev/null
-	
-	# Write kernel at sector 5 (LBA 5)
 	dd if=$(BUILD_DIR)/kernel.bin of=$(OS_IMAGE) conv=notrunc bs=512 seek=5 2>/dev/null
-	
-	echo "OS image created: $(OS_IMAGE)"
+	@echo "OS image created: $(OS_IMAGE)"
 
 # =============================================================================
-# Run in QEMU
+# Emulation
 # =============================================================================
 run: $(OS_IMAGE)
 	qemu-system-i386 -drive format=raw,file=$(OS_IMAGE) -m 32M -vga std
@@ -118,3 +118,4 @@ debug: $(OS_IMAGE)
 
 clean:
 	rm -rf $(BUILD_DIR) $(OS_IMAGE)
+
